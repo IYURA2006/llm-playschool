@@ -189,17 +189,39 @@ def run_sitting(base, pid, sitting, seed, shots=None, with_submission=True):
                 out["turned_away"] = banner.inner_text().strip()
                 return out
 
+            # The batch is reserved on Start, not at page load, so the last
+            # place can go while someone is reading the page. They are then
+            # told so in the note beside the button, and that is a "turned
+            # away", exactly like the banner above.
+            # Matched on the words, not on "any text": Gradio writes its own
+            # "processing | 0.1s" into the same element while an event runs.
+            refused = ("/return (this|your) submission/i.test("
+                       "(document.querySelector('#welcome-status') || {})"
+                       ".innerText || '')")
+
+            def next_screen(ids):
+                page.wait_for_function(
+                    "() => (%s) || (%s)()" % (refused, shown % ids), timeout=120000)
+                note = page.locator("#welcome-status")
+                text = note.inner_text().strip() if note.count() else ""
+                return text if re.search(r"return (this|your) submission", text,
+                                         re.I) else ""
+
             page.get_by_role("button", name="Start Annotation").click()
             t1 = time.time()
-            page.wait_for_function(
-                shown % "'consent-modal','train-page','annot-page'", timeout=120000)
+            said = next_screen("'consent-modal','train-page','annot-page'")
             out["timings"]["start_to_next_screen"] = round(time.time() - t1, 1)
+            if said:
+                out["turned_away"] = said
+                return out
             if page.locator("#consent-modal").is_visible():
                 out["consent_shown"] = True
                 page.locator("#consent-modal input[type=checkbox]").check(force=True)
                 page.locator("#consent-modal button.start-btn").click()
-            page.wait_for_function(shown % "'train-page','annot-page'",
-                                   timeout=120000)
+            said = next_screen("'train-page','annot-page'")
+            if said:
+                out["turned_away"] = said
+                return out
             page.wait_for_timeout(800)
 
             if _visible_page(page) == "train-page":

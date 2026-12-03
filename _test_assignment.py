@@ -32,6 +32,16 @@ os.environ.setdefault("GAMES_DIR", "games_study")
 import db
 import assignment
 import study_set
+import prolific_sync
+
+# Off for the whole suite, whatever .env holds. With a real token there, any
+# test that fills the study would otherwise ask Prolific about made-up
+# submission ids and act on the answers. prolific_says() turns it on, with
+# canned answers, for the tests that are about it.
+prolific_sync.enabled = lambda: False
+
+# Comfortably past the long lease, in the hours age_reservations() takes.
+STALE_HOURS = assignment.STALE_AFTER_MINUTES / 60 + 1
 
 
 def reset_db():
@@ -279,7 +289,7 @@ def test_stale_reservation_frees_its_slot():
                 "VALUES (%s, %s, 'hybrid', %s)",
                 (slug, f"filler_{i}", datetime.now().isoformat()),
             )
-        stale_ts = (datetime.now() - timedelta(hours=assignment.STALE_AFTER_HOURS + 1)).isoformat()
+        stale_ts = (datetime.now() - timedelta(hours=STALE_HOURS)).isoformat()
         cur.execute(
             "INSERT INTO annotations (game_slug, annotator_id, condition, updated_at) "
             "VALUES (%s, 'filler_stale', 'hybrid', %s)",
@@ -405,7 +415,7 @@ def test_stale_resume_drops_over_covered():
     original = [i["game"] for i in first]
 
     # They walk away; the lease expires; COVERAGE_TARGET others finish the lot.
-    age_reservations(pid, assignment.STALE_AFTER_HOURS + 1)
+    age_reservations(pid, STALE_HOURS)
     retire_slugs(original, "other")
 
     resumed, err = assignment.build_playlist_for(pid)
@@ -435,7 +445,7 @@ def test_stale_resume_keeps_started_work():
 
     started = original[0]
     add_turn_rating(pid, started)
-    age_reservations(pid, assignment.STALE_AFTER_HOURS + 1)
+    age_reservations(pid, STALE_HOURS)
     retire_slugs(original, "other")   # every one of them, started included
 
     resumed, err = assignment.build_playlist_for(pid)
@@ -458,7 +468,7 @@ def test_voided_session_costs_no_cap_slot():
     pid = "fakepid_voided"
     first, err = assignment.build_playlist_for(pid)
     assert err is None and first, f"no batch: {err}"
-    age_reservations(pid, assignment.STALE_AFTER_HOURS + 1)
+    age_reservations(pid, STALE_HOURS)
     retire_slugs([i["game"] for i in first], "other")
 
     assignment.build_playlist_for(pid)   # voids sitting 1, reserves a new one
@@ -471,14 +481,14 @@ def test_voided_session_costs_no_cap_slot():
 
 def test_session_lease_refreshes_whole_batch():
     """Working on one game must keep the REST of the batch leased — otherwise
-    a participant slower than STALE_AFTER_HOURS leaks their unopened games."""
+    a participant slower than STALE_AFTER_MINUTES leaks their unopened games."""
     reset_db()
     pid = "fakepid_lease"
     playlist, err = assignment.build_playlist_for(pid)
     assert err is None and playlist, f"no batch: {err}"
     assert len(playlist) >= 2, f"expected a multi-game batch, got {playlist}"
 
-    age_reservations(pid, assignment.STALE_AFTER_HOURS + 1)
+    age_reservations(pid, STALE_HOURS)
     before = updated_at_by_slug(pid)
     cutoff = as_dt(assignment._stale_cutoff())
     check("precondition: the whole batch reads as stale",
@@ -928,6 +938,228 @@ run("no submission id: unchanged behaviour", test_without_a_submission_id_nothin
 run("database without the column falls back", test_database_without_the_column_falls_back)
 run("two tabs, one submission, one sitting", test_two_tabs_same_submission_reserve_once)
 run("submission id is scoped to its participant", test_one_submission_id_is_scoped_to_its_participant)
+
+
+# --- Reserve on Start, the two leases, and the Prolific check ---------------
+
+@contextlib.contextmanager
+def one_place_study():
+    """Shrink the study to a single batch that one annotator fills, so "every
+    place is taken" is one reservation away instead of the whole corpus."""
+    real_members, real_target = study_set.BATCH_MEMBERS, assignment.COVERAGE_TARGET
+    batch_id = sorted(real_members)[0]
+    study_set.BATCH_MEMBERS = {batch_id: real_members[batch_id]}
+    assignment.COVERAGE_TARGET = 1
+    try:
+        yield list(real_members[batch_id])
+    finally:
+        study_set.BATCH_MEMBERS = real_members
+        assignment.COVERAGE_TARGET = real_target
+
+
+def age_minutes(pid, minutes):
+    age_reservations(pid, minutes / 60)
+
+
+def at_page_load(pid, sub=None):
+    return assignment.build_playlist_for(pid, submission_id=sub, reserve=False)
+
+
+FREE = ([], None)                                   # "there is work, press Start"
+def FULL():
+    return ([], assignment.NO_TASKS_MESSAGE)
+
+
+def test_page_load_reserves_nothing():
+    reset_db()
+    pid = "fakepid_load"
+    check("page load with work available returns ([], None)",
+          at_page_load(pid, "SUB-L") == FREE)
+    for _ in range(5):
+        at_page_load(pid, "SUB-L")
+    check("and writes no rows, however often the page is reloaded",
+          db.reserved_slugs(pid) == set())
+
+    started, err = assignment.build_playlist_for(pid, submission_id="SUB-L")
+    assert err is None and started, f"Start reserved nothing: {err}"
+    check("after Start, page load hands back that same sitting",
+          at_page_load(pid, "SUB-L") == (started, None))
+    check("and a reload mid-sitting still reserves nothing more",
+          len(db.session_summary(pid, condition="hybrid")) == 1)
+
+    complete_session(pid)
+    check("page load on a finished submission returns the finished sitting, "
+          "which is what shows the completion link",
+          at_page_load(pid, "SUB-L") == (started, None))
+
+
+def test_untouched_claim_frees_after_the_short_lease():
+    reset_db()
+    short = assignment.UNTOUCHED_STALE_AFTER_MINUTES
+    with one_place_study():
+        got, err = assignment.build_playlist_for("fakepid_left", submission_id="SUB-1")
+        assert err is None and got, f"no batch: {err}"
+        check("a fresh claim fills the place",
+              at_page_load("fakepid_next") == FULL())
+        age_minutes("fakepid_left", short - 1)
+        check(f"still held at {short - 1} minutes",
+              at_page_load("fakepid_next") == FULL())
+        age_minutes("fakepid_left", short + 1)
+        check(f"nothing saved and {short + 1} minutes old: the place is free",
+              at_page_load("fakepid_next") == FREE)
+
+        db.touch_claims("fakepid_left")
+        check("touch_claims (the end of the practice round) restarts the clock",
+              at_page_load("fakepid_next") == FULL())
+
+
+def test_claim_with_saved_work_keeps_the_long_lease():
+    reset_db()
+    short, long_ = (assignment.UNTOUCHED_STALE_AFTER_MINUTES,
+                    assignment.STALE_AFTER_MINUTES)
+    with one_place_study():
+        got, err = assignment.build_playlist_for("fakepid_worker")
+        assert err is None and len(got) >= 2, f"need a multi-game batch: {got} {err}"
+        add_turn_rating("fakepid_worker", got[0]["game"])
+        age_minutes("fakepid_worker", short + 1)
+        check(f"one game saved, {short + 1} minutes idle: the WHOLE batch is "
+              f"still held, unopened games included",
+              at_page_load("fakepid_next") == FULL())
+        age_minutes("fakepid_worker", long_ - 1)
+        check(f"still held at {long_ - 1} minutes",
+              at_page_load("fakepid_next") == FULL())
+        age_minutes("fakepid_worker", long_ + 1)
+        check(f"released at {long_ + 1} minutes",
+              at_page_load("fakepid_next") == FREE)
+
+
+def test_two_starts_for_the_last_place():
+    reset_db()
+    with one_place_study():
+        pids = [f"fakepid_race_{i}" for i in range(6)]
+        check("all six saw a free place at page load",
+              all(at_page_load(p) == FREE for p in pids))
+        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as ex:
+            got = list(ex.map(assignment.build_playlist_for, pids))
+        winners = [g for g in got if g[0]]
+        check("six simultaneous Starts for one place: exactly one gets it",
+              len(winners) == 1)
+        check("and the other five are told to return, not left with nothing",
+              sum(1 for g in got if g == FULL()) == 5)
+
+
+@contextlib.contextmanager
+def prolific_says(answers):
+    """Run with the Prolific check on and a canned answer per submission id.
+    Yields the list of ids that were asked about."""
+    real_enabled, real_fetch = prolific_sync.enabled, prolific_sync.fetch_status
+    asked = []
+
+    def fake(sid):
+        asked.append(sid)
+        return answers.get(sid)
+
+    prolific_sync.enabled = lambda: True
+    prolific_sync.fetch_status = fake
+    prolific_sync._last_run = 0.0
+    try:
+        yield asked
+    finally:
+        prolific_sync.enabled, prolific_sync.fetch_status = real_enabled, real_fetch
+        prolific_sync._last_run = 0.0
+
+
+def _hold_the_place(pid, sub, with_work=False):
+    got, err = assignment.build_playlist_for(pid, submission_id=sub)
+    assert err is None and got, f"no batch for {pid}: {err}"
+    if with_work:
+        add_turn_rating(pid, got[0]["game"])
+    return got
+
+
+def test_prolific_check_releases_people_who_left():
+    for status in ("RETURNED", "TIMED-OUT"):
+        reset_db()
+        with one_place_study():
+            held = _hold_the_place("fakepid_gone", "SUB-GONE", with_work=True)
+            with prolific_says({"SUB-GONE": status}) as asked:
+                check(f"{status} on Prolific: the newcomer finds the place free",
+                      at_page_load("fakepid_new", "SUB-NEW") == FREE)
+                check("Prolific was asked about exactly that submission",
+                      asked == ["SUB-GONE"])
+                prolific_sync._last_run = 0.0
+                got, err = assignment.build_playlist_for("fakepid_new",
+                                                         submission_id="SUB-NEW")
+                check("and pressing Start gives them the batch",
+                      err is None and [i["game"] for i in got]
+                      == [i["game"] for i in held])
+            check("nothing of the first person's was deleted",
+                  len(db.assigned_games("fakepid_gone")) == len(held))
+
+    # Their next save makes the claim count again.
+    reset_db()
+    with one_place_study():
+        held = _hold_the_place("fakepid_back", "SUB-BACK")
+        with prolific_says({"SUB-BACK": "RETURNED"}):
+            at_page_load("fakepid_new")
+        slug = held[0]["game"]
+        cut = (assignment._stale_cutoff(), assignment._untouched_cutoff())
+        check("a released claim is not counted",
+              db.coverage_counts("hybrid", cut[0], untouched_before=cut[1])
+              .get(slug, 0) == 0)
+        db.save_turns(slug, {}, None, False, "fakepid_back", "hybrid", [])
+        check("until that person saves again",
+              db.coverage_counts("hybrid", cut[0], untouched_before=cut[1])
+              .get(slug, 0) == 1)
+
+
+def test_prolific_check_keeps_everyone_else():
+    cases = [
+        ("ACTIVE keeps the claim", "ACTIVE", False, True),
+        ("AWAITING-REVIEW keeps the claim", "AWAITING-REVIEW", True, True),
+        ("no answer from Prolific keeps the claim", None, False, True),
+        ("an id Prolific does not know, with saved work, is kept",
+         prolific_sync.UNKNOWN, True, True),
+        ("an id Prolific does not know, with nothing saved, is released",
+         prolific_sync.UNKNOWN, False, False),
+    ]
+    for label, status, with_work, kept in cases:
+        reset_db()
+        with one_place_study():
+            _hold_the_place("fakepid_holder", "SUB-H", with_work=with_work)
+            with prolific_says({"SUB-H": status}):
+                check(label, at_page_load("fakepid_new")
+                      == (FULL() if kept else FREE))
+
+
+def test_prolific_check_is_off_without_a_token():
+    reset_db()
+    with one_place_study():
+        _hold_the_place("fakepid_holder", "SUB-H")
+        asked = []
+        real = prolific_sync.fetch_status
+        prolific_sync.fetch_status = lambda sid: asked.append(sid) or "RETURNED"
+        try:
+            check("with no token the newcomer is turned away as before",
+                  not prolific_sync.enabled()
+                  and at_page_load("fakepid_new") == FULL())
+        finally:
+            prolific_sync.fetch_status = real
+        check("and Prolific is never contacted", asked == [])
+
+    reset_db()
+    with prolific_says({}) as asked:
+        check("with work available nobody is asked anything",
+              at_page_load("fakepid_new") == FREE and asked == [])
+
+
+run("page load reserves nothing", test_page_load_reserves_nothing)
+run("untouched claim frees after the short lease", test_untouched_claim_frees_after_the_short_lease)
+run("saved work keeps the long lease", test_claim_with_saved_work_keeps_the_long_lease)
+run("six Starts, one place", test_two_starts_for_the_last_place)
+run("Prolific check releases people who left", test_prolific_check_releases_people_who_left)
+run("Prolific check keeps everyone else", test_prolific_check_keeps_everyone_else)
+run("Prolific check is off without a token", test_prolific_check_is_off_without_a_token)
 
 
 # The verdict sits at the very end. It used to sit above the last two tests,

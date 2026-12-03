@@ -458,19 +458,41 @@ def session_summary(annotator_id, condition=None, conn=None):
     return [(int(r[0]), int(r[1]), int(r[2])) for r in rows]
 
 
-def coverage_counts(condition, stale_before=None, conn=None):
+# A sitting in which something has been saved: a game opened and submitted, or
+# finished. Judged over the whole sitting, never one row, because the unopened
+# games of a batch someone is working through must keep the long lease.
+_SITTING_TOUCHED = """EXISTS (
+    SELECT 1 FROM annotations s
+    WHERE s.annotator_id = a.annotator_id AND s.condition = a.condition
+      AND COALESCE(s.session_index,1) = COALESCE(a.session_index,1)
+      AND (s.started_at IS NOT NULL OR s.verdict_at IS NOT NULL
+           OR EXISTS (SELECT 1 FROM turn_ratings tr WHERE tr.annotation_id = s.id)))"""
+
+
+def coverage_counts(condition, stale_before=None, conn=None, untouched_before=None):
     """{game_slug: distinct-annotator count} under `condition`. Counts a row
     if it has a verdict, or — when `stale_before` is given — if it was
     touched more recently than that. `stale_before` must be a naive-local
-    ISO string, same format as every other timestamp here."""
-    sql = "SELECT game_slug, COUNT(DISTINCT annotator_id) FROM annotations WHERE condition=%s"
+    ISO string, same format as every other timestamp here.
+
+    `untouched_before` is a second, later cutoff for sittings in which nothing
+    has been saved at all: those must also be newer than it. Someone who
+    pressed Start and walked away gives the place back in minutes; someone
+    working keeps the full lease. A row whose updated_at is NULL (see
+    expire_claims) is never newer than anything, so it does not count."""
+    sql = ("SELECT a.game_slug, COUNT(DISTINCT a.annotator_id) "
+           "FROM annotations a WHERE a.condition=%s")
     params = [condition]
     if stale_before is not None:
-        sql += " AND (verdict_at IS NOT NULL OR updated_at > %s)"
+        live = "a.updated_at > %s"
         params.append(stale_before)
+        if untouched_before is not None:
+            live += f" AND (a.updated_at > %s OR {_SITTING_TOUCHED})"
+            params.append(untouched_before)
+        sql += f" AND (a.verdict_at IS NOT NULL OR ({live}))"
     else:
-        sql += " AND verdict_at IS NOT NULL"
-    sql += " GROUP BY game_slug"
+        sql += " AND a.verdict_at IS NOT NULL"
+    sql += " GROUP BY a.game_slug"
     if conn is not None:
         cur = conn.cursor()
         cur.execute(sql, params)
@@ -481,6 +503,77 @@ def coverage_counts(condition, stale_before=None, conn=None):
             cur.execute(sql, params)
             rows = cur.fetchall()
     return dict(rows)
+
+
+def touch_claims(annotator_id, condition=None):
+    """Restart the lease on everything this participant holds unfinished.
+
+    Called when the practice round ends. Nothing is saved during practice, so
+    without this a first-timer's claim would still be on the short "nothing
+    saved yet" lease when their real work begins, and could lapse under them."""
+    if not annotator_id:
+        return
+    q = ("UPDATE annotations SET updated_at=%s "
+         "WHERE annotator_id=%s AND verdict_at IS NULL")
+    params = [datetime.now().isoformat(), annotator_id]
+    if condition is not None:
+        q += " AND condition=%s"
+        params.append(condition)
+    with _connect() as c:
+        c.cursor().execute(q, params)
+
+
+def live_claims(condition, stale_before, untouched_before=None, limit=20):
+    """Sittings still holding a place, as dicts with annotator_id,
+    prolific_session_id and untouched — oldest claim first.
+
+    Only sittings stamped with a Prolific submission id: those are the ones
+    prolific_sync can ask Prolific about. `untouched` means nothing in the
+    sitting has been saved. The cutoffs are coverage_counts' own, so this
+    lists exactly the claims that are being counted. [] when the database has
+    no column for the id."""
+    if not has_session_id_column():
+        return []
+    q = f"""
+        SELECT annotator_id, prolific_session_id, untouched FROM (
+            SELECT a.annotator_id, a.prolific_session_id,
+                   MIN(a.updated_at) FILTER (WHERE a.verdict_at IS NULL) AS oldest,
+                   MAX(a.updated_at) FILTER (WHERE a.verdict_at IS NULL) AS newest,
+                   NOT BOOL_OR({_SITTING_TOUCHED}) AS untouched
+            FROM annotations a
+            WHERE a.condition=%s AND a.prolific_session_id IS NOT NULL
+              AND a.verdict_at IS NULL AND a.updated_at > %s
+            GROUP BY a.annotator_id, a.prolific_session_id
+        ) c
+        WHERE NOT c.untouched OR c.newest > %s
+        ORDER BY c.oldest LIMIT %s
+    """
+    # With no short cutoff, every claim newer than stale_before is live.
+    params = (condition, stale_before, untouched_before or stale_before, limit)
+    with _connect() as c:
+        cur = c.cursor()
+        cur.execute(q, params)
+        rows = cur.fetchall()
+    return [{"annotator_id": r[0], "prolific_session_id": r[1],
+             "untouched": bool(r[2])} for r in rows]
+
+
+def expire_claims(annotator_id, prolific_session_id):
+    """End the lease on a submission's unfinished rows, now. Returns how many.
+
+    Clears updated_at rather than deleting: coverage_counts stops counting the
+    rows, saved work stays, and if the person does come back, their next save
+    stamps updated_at again through _touch_session and the claim is live."""
+    if not prolific_session_id or not has_session_id_column():
+        return 0
+    with _connect() as c:
+        cur = c.cursor()
+        cur.execute(
+            "UPDATE annotations SET updated_at=NULL "
+            "WHERE annotator_id=%s AND prolific_session_id=%s "
+            "  AND verdict_at IS NULL AND updated_at IS NOT NULL",
+            (annotator_id or "", prolific_session_id))
+        return cur.rowcount
 
 
 def session_for_submission(annotator_id, prolific_session_id, condition=None,

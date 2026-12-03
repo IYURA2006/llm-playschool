@@ -3,6 +3,7 @@ from datetime import datetime
 
 import gradio as gr
 
+import assignment
 import consent
 import db
 import annotation
@@ -97,9 +98,10 @@ START_LABEL = "Start Annotation →"
 START_LOADING = "Loading your session…"
 
 
-def _start(err, playlist, block, annotator):
-    """Route the Start click: error banner > consent gate > playlist (resumes
-    at the first game without a submitted verdict) > legacy single-game link."""
+def _start(err, playlist, block, annotator, link=None):
+    """Route the Start click: error banner > consent gate > reserve a batch if
+    this is a new sitting > playlist (resumes at the first game without a
+    submitted verdict) > legacy single-game link."""
     # Never send visible=False to a column that has never been mounted: Gradio
     # mounts hidden columns lazily, and a later visible=True then fails.
     noop = gr.update()
@@ -124,6 +126,17 @@ def _start(err, playlist, block, annotator):
     # Serves as both the session clock and the first game's clock; training
     # re-stamps started_at when real annotation begins.
     now = datetime.now().isoformat()
+
+    # A new sitting is reserved here, not at page load, so a place is only
+    # ever held by someone who got as far as pressing Start.
+    reserved = False
+    if not playlist and (link or {}).get("pid"):
+        playlist, msg = assignment.build_playlist_for(
+            link["pid"], submission_id=link.get("submission") or None)
+        if msg or not playlist:
+            # The last place went while they were reading this page.
+            return stay(msg or assignment.NO_TASKS_MESSAGE)
+        reserved = True
 
     if playlist:  # the general study's link — the only path a real participant takes
         # Recompute at click time: the completed set may have grown since load.
@@ -150,8 +163,13 @@ def _start(err, playlist, block, annotator):
             pages = (gr.update(visible=False), noop, gr.update(visible=True))
         else:          # resuming → straight to annotation
             pages = (gr.update(visible=False), gr.update(visible=True), noop)
+        # A sitting reserved just now has to reach the states the load event
+        # would otherwise have filled.
         return (*pages, now, now, gr.skip(), item["condition"], path,
-                gr.skip(), idx, gr.skip(), "", gr.skip(), False)
+                playlist if reserved else gr.skip(), idx,
+                str(assignment.current_session_index(annotator)) if reserved
+                else gr.skip(),
+                "", gr.skip(), False)
 
     if block:     # legacy single-game link — straight to annotation
         return (gr.update(visible=False), gr.update(visible=True), noop, now, now,
@@ -191,7 +209,7 @@ def _confirm_consent(agreed, annotator_id):
 def build(welcome_page, annotation_page, training_page, error_state,
           playlist_state, started_at_state, session_started_at_state,
           annotator_state, block_state, game_state, playlist_idx_state,
-          session_day_state, clearing_state, consent_popup):
+          session_day_state, clearing_state, consent_popup, link_state):
 
     with welcome_page:
 
@@ -301,7 +319,7 @@ def build(welcome_page, annotation_page, training_page, error_state,
         agree_cb, confirm_btn, popup_note, decline_btn = consent.build(consent_popup)
 
         _start_inputs = [error_state, playlist_state, block_state,
-                         annotator_state]
+                         annotator_state, link_state]
         _start_outputs = [welcome_page, annotation_page, training_page,
                           started_at_state, session_started_at_state,
                           annotator_state, block_state,

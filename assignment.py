@@ -32,6 +32,7 @@ import random
 from datetime import datetime, timedelta
 
 import db
+import prolific_sync
 import study_profile
 import study_set
 
@@ -40,10 +41,20 @@ import study_set
 COVERAGE_TARGET = study_profile.ACTIVE.coverage_target
 CONDITION = "hybrid"    # the only condition the general study ever assigns
 
-# Abandoned reservations expire after this long. One hour was too short: a long
-# batch went stale while the annotator was still working on it, and the
-# transcripts were handed out again.
-STALE_AFTER_HOURS = 2
+# How long a reservation holds its place with no activity. Every save renews it
+# for the whole sitting (db._touch_session), so this is time with nothing saved
+# at all, not time spent on the batch. An hour used to be too short, but that
+# was before saves renewed the lease: a long batch went stale under someone
+# still working on it.
+STALE_AFTER_MINUTES = 60
+
+# The same, for a sitting in which nothing has been saved yet: someone who
+# pressed Start and left. Prolific reopens their place as soon as they return
+# the submission, and keeps sending people to it for as long as this app still
+# counts them - a pilot participant waited half an hour that way. The clock
+# restarts when the practice round ends (db.touch_claims), so it only ever
+# measures time on the first real transcript.
+UNTOUCHED_STALE_AFTER_MINUTES = 25
 
 # Total batches one participant may complete. A returning PID gets a batch
 # sharing no instance with anything they have already rated, until this limit.
@@ -61,10 +72,14 @@ MAX_BATCHES = study_profile.ACTIVE.max_batches
 POOL_SLUGS = tuple(sorted(
     s for members in study_set.BATCH_MEMBERS.values() for s in members))
 
+# Says to return, not to wait. Nobody can tell from here when a place will
+# come free, and "check back later" kept a paid participant on an open
+# submission for half an hour.
 NO_TASKS_MESSAGE = (
-    "There are no annotation tasks available right now — every set of games "
-    "has enough annotators at the moment. Thank you for your interest; "
-    "please check back later."
+    "Thank you for your interest — every set of games in this study is taken "
+    "at the moment, so there is nothing for you to do here. Please return "
+    "this submission on Prolific rather than waiting. If a place opens, "
+    "Prolific will offer the study again."
 )
 
 # No work in THIS submission, so the right action is to return it, not to
@@ -96,7 +111,13 @@ Pick = collections.namedtuple("Pick", "batch_id slugs reason")
 def _stale_cutoff():
     """ISO string in the same naive-local format every timestamp in this app
     uses (see db.coverage_counts) — mixing formats breaks the comparison."""
-    return (datetime.now() - timedelta(hours=STALE_AFTER_HOURS)).isoformat()
+    return (datetime.now() - timedelta(minutes=STALE_AFTER_MINUTES)).isoformat()
+
+
+def _untouched_cutoff():
+    """The later cutoff for sittings with nothing saved; same format."""
+    return (datetime.now()
+            - timedelta(minutes=UNTOUCHED_STALE_AFTER_MINUTES)).isoformat()
 
 
 def _instances_held(slugs):
@@ -209,8 +230,32 @@ def _log_short_sitting(annotator_id, session_index, batch_id, playlist):
               f"rest already reached COVERAGE_TARGET.")
 
 
-def build_playlist_for(annotator_id, condition=CONDITION, submission_id=None):
+def build_playlist_for(annotator_id, condition=CONDITION, submission_id=None,
+                       reserve=True):
     """Entry point for a Prolific PID. Returns (playlist, error_message).
+
+    `reserve=False` is the page-load call: it hands back a sitting that
+    already exists, but claims nothing new. If a batch is free it returns
+    ([], None) - "there is work, press Start" - and the Start click makes the
+    reserving call. Reserving at page load let anyone who opened the link and
+    closed it again hold a place.
+
+    Before anyone is told there is nothing for them, Prolific is asked whether
+    the people holding the places are still there (prolific_sync), and the
+    attempt is repeated once if any of them turned out to be gone.
+    """
+    playlist, message = _build_playlist_once(annotator_id, condition,
+                                             submission_id, reserve)
+    if message in (NO_TASKS_MESSAGE, EXHAUSTED_MESSAGE) and prolific_sync.enabled():
+        # Outside the advisory lock: this talks to Prolific over the network.
+        if prolific_sync.reconcile(condition, _stale_cutoff(), _untouched_cutoff()):
+            playlist, message = _build_playlist_once(annotator_id, condition,
+                                                     submission_id, reserve)
+    return playlist, message
+
+
+def _build_playlist_once(annotator_id, condition, submission_id, reserve):
+    """One attempt at build_playlist_for, without the Prolific check.
 
     One call reserves at most one batch. Resumes an unfinished sitting rather
     than re-picking, so the games cannot change under someone mid-sitting.
@@ -236,6 +281,7 @@ def build_playlist_for(annotator_id, condition=CONDITION, submission_id=None):
         return [], CAP_MESSAGE
 
     playlist, reason, picked_batch, new_idx = None, None, None, None
+    available = False
     with db.write_transaction() as conn:
         # Re-read under the lock, or two tabs would each reserve a batch.
         summary = db.session_summary(annotator_id, condition=condition, conn=conn)
@@ -272,13 +318,16 @@ def build_playlist_for(annotator_id, condition=CONDITION, submission_id=None):
         elif completed < MAX_BATCHES:
             new_idx = max((idx for idx, _, _ in summary), default=0) + 1
             counts = db.coverage_counts(condition, stale_before=_stale_cutoff(),
+                                        untouched_before=_untouched_cutoff(),
                                         conn=conn)
             held = db.reserved_slugs(annotator_id, conn=conn)
             pick = _pick_batch(counts, COVERAGE_TARGET,
                                exclude_instances=_instances_held(held),
                                exclude_slugs=held)
             reason = pick.reason
-            if pick.slugs:
+            if pick.slugs and not reserve:
+                available = True
+            elif pick.slugs:
                 picked_batch = pick.batch_id
                 # There is no position column. Order survives only by
                 # convention: members are sorted at load, the filters keep
@@ -300,6 +349,8 @@ def build_playlist_for(annotator_id, condition=CONDITION, submission_id=None):
         if picked_batch:
             _log_short_sitting(annotator_id, new_idx, picked_batch, playlist)
         return playlist, None
+    if available:
+        return [], None
     if completed >= MAX_BATCHES:
         return [], CAP_MESSAGE
     if reason == ANNOTATOR_EXHAUSTED:

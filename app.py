@@ -1591,7 +1591,7 @@ window.addEventListener('beforeunload', function (e) {
 
 def _session_error(msg):
     """Uniform error return shape: no annotator, default game, empty playlist."""
-    return "", "", annotation.DEFAULT_GAME, msg, [], 0, ""
+    return "", "", annotation.DEFAULT_GAME, msg, [], 0, "", {}
 
 
 def _capture_session_params(request: gr.Request):
@@ -1617,10 +1617,17 @@ def _capture_session_params(request: gr.Request):
         )
         if len(submission_id) > 100:
             return _session_error("Malformed participant link.")
+        # reserve=False: an existing sitting comes back, but nothing new is
+        # claimed until Start is pressed (welcome._start). Reserving here let
+        # someone who opened the link and left hold a place.
         playlist, err_msg = assignment.build_playlist_for(
-            prolific_pid, submission_id=submission_id)
+            prolific_pid, submission_id=submission_id, reserve=False)
         if err_msg:
             return _session_error(err_msg)
+        link = {"pid": prolific_pid, "submission": submission_id}
+        if not playlist:
+            # A batch is free and will be reserved on Start.
+            return (prolific_pid, "", annotation.DEFAULT_GAME, "", [], 0, "", link)
         done = db.completed_pairs(prolific_pid)
         idx = next((i for i, it in enumerate(playlist)
                     if (it["game"], it["condition"]) not in done), None)
@@ -1640,7 +1647,8 @@ def _capture_session_params(request: gr.Request):
         item = playlist[idx]
         # welcome._start shows the practice round on session "1" only.
         return (prolific_pid, item["condition"], annotation.slug_to_path(item["game"]),
-                "", playlist, idx, str(assignment.current_session_index(prolific_pid)))
+                "", playlist, idx,
+                str(assignment.current_session_index(prolific_pid)), link)
 
     annotator = (qp.get("annotator") or "").strip()
     block = (qp.get("block") or "").strip()
@@ -1673,7 +1681,7 @@ def _capture_session_params(request: gr.Request):
                 f"This link references an unknown game ({game!r}). "
                 f"Ask the study coordinator for a corrected link."
             )
-        return annotator, block, game_path, "", [], 0, ""
+        return annotator, block, game_path, "", [], 0, "", {}
 
     return _session_error(
         "This study is only accessible via its Prolific link. If you believe "
@@ -1705,6 +1713,9 @@ with gr.Blocks(title="LM Playschool — Annotation Study") as app:
     # From assignment.build_playlist_for. Empty means a single-game debug link.
     playlist_state = gr.State([])
     playlist_idx_state = gr.State(0)
+    # {"pid", "submission"} on a Prolific link, {} otherwise. Start needs both
+    # to reserve the batch, which no longer happens at page load.
+    link_state = gr.State({})
     # Session index as a string, "" on a debug link. Gates the practice round.
     session_day_state = gr.State("")
     # Stamped when a game's annotation starts; duration is verdict_at minus this.
@@ -1727,7 +1738,7 @@ with gr.Blocks(title="LM Playschool — Annotation Study") as app:
         playlist_state, started_at_state, session_started_at_state,
         annotator_state, block_state,
         game_state, playlist_idx_state, session_day_state,
-        clearing_state, consent_popup)
+        clearing_state, consent_popup, link_state)
     training.build(welcome_page, training_page, annotation_page, started_at_state,
                    annotator_state)
     annotation.build(welcome_page, annotation_page, verdict_page, game_state,
@@ -1741,7 +1752,8 @@ with gr.Blocks(title="LM Playschool — Annotation Study") as app:
 
     app.load(_capture_session_params, inputs=None,
               outputs=[annotator_state, block_state, game_state, error_state,
-                       playlist_state, playlist_idx_state, session_day_state],
+                       playlist_state, playlist_idx_state, session_day_state,
+                       link_state],
     ).then(
         # Only now is Start safe to press (see welcome.build). .then, not
         # .success: if the lookup itself failed, a button that works and says

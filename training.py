@@ -184,6 +184,9 @@ def _start_annotation(annotator_id):
     # Recorded on both buttons, so someone who skipped is not shown it again.
     # This flag, not the session index, is what stops a reload replaying it.
     db.record_practice(annotator_id)
+    # Nothing is saved during practice, so the claim is still on the short
+    # "nothing saved yet" lease. Restart it: the real work begins now.
+    db.touch_claims(annotator_id)
     return (
         gr.update(visible=False),   # training_page
         gr.update(visible=True),    # annotation_page

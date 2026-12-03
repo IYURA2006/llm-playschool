@@ -253,6 +253,13 @@ def check_participant_path():
                "before recruiting for the study" if not _PILOT else
                "asked to check the pilot, but .env serves the study"))
 
+    has_token = bool(os.environ.get("PROLIFIC_API_TOKEN", "").strip())
+    record(g, "PROLIFIC_API_TOKEN is set", OK if has_token else WARN,
+           "" if has_token else
+           "without it a place someone abandoned stays taken until the lease "
+           "runs out (25 minutes, or an hour if they had saved anything), and "
+           "Prolific keeps sending people to it - see prolific_sync.py")
+
     for var, why in (("PORT", "Apache proxies to 3000; a mismatch is a 503"),
                      ("GRADIO_SERVER_NAME",
                       "0.0.0.0 would publish the app over plain HTTP")):

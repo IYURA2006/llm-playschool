@@ -202,6 +202,8 @@ university storage — from time to time.
 | `address already in use` | The service is already running. Use `restart`, do not start the app by hand. |
 | Pages load, but buttons never finish | Apache is buffering. It needs `flushpackets=on` in the site config. Ask computing support. |
 | Everything stops when you log out | "Linger" is not enabled. Run `loginctl enable-linger <username>`, or ask computing support. |
+| A participant says "no tasks, but I was let in" | Someone before them left without finishing and the app was still holding their place. A place is held for 25 minutes if nothing was saved, an hour after the last save. With `PROLIFIC_API_TOKEN` in `.env` the app asks Prolific and frees it at once; `.venv/bin/python prolific_sync.py --check` shows who holds what and changes nothing. |
+| Log line `prolific_sync: released ...` | Normal. Prolific said that submission was returned or timed out, so its place was given back. No data is deleted. |
 | `NumPy was built with baseline optimizations (X86_V2)` | The numpy wheel needs CPU features this machine does not have. Fix: `.venv/bin/pip install "numpy<2"`. |
 | `could not open certificate file .../.postgresql/postgresql.crt: Permission denied` | The service is reading an AFS home with no token. Its `HOME` must point at local disk — `setup_vm.sh` sets this. |
 | `Unit file annotation.service does not exist` (but the file is there) | Same AFS cause. The service must be a transient unit; re-run `setup_vm.sh`. |
