@@ -179,14 +179,15 @@ def check_participant_path():
     m = re.search(r'PROLIFIC_COMPLETION_URL\s*=\s*["\']([^"\']+)', src)
     url = m.group(1) if m else ""
     placeholder = "C10WMMGK"
-    pilot_code = "C7X7C3UY"     # the pilot's Prolific study; not the main one's
+    # The two pilots' Prolific studies; neither is the main one's.
+    pilot_codes = ("C7X7C3UY", "C4R9C112")
     todo = re.search(r"#\s*TODO[^\n]*\n\s*PROLIFIC_COMPLETION_URL", src)
     if not url:
         detail = "not found"
     elif placeholder in url or todo:
         detail = ("still the placeholder code - participants will finish the "
                   "work and not be marked complete, so they cannot be paid")
-    elif pilot_code in url and not _PILOT:
+    elif any(c in url for c in pilot_codes) and not _PILOT:
         detail = ("still the PILOT study's code - the main study has its own "
                   "on Prolific; set it in annotation_verdict.py")
     else:

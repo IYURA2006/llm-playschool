@@ -60,9 +60,9 @@ study does not use, so nothing in the 416 is spent on it.
 
 | | |
 |---|---|
-| Games | ReferenceGame, Deal or No Deal, Codenames |
-| Sittings | one per game: 8, 4 and 3 transcripts |
-| Annotators | 2 per sitting, so 6 sittings and 30 judgements |
+| Games | GuessWhat, ImageGame, PrivateShared (the first pilot, 2026-11-20: ReferenceGame, Deal or No Deal, Codenames) |
+| Sittings | one per game: 8, 4 and 6 transcripts |
+| Annotators | 2 per sitting, so 6 sittings and 36 judgements |
 | One person | may take all three sittings (the cap is 3) |
 
 `build_pilot_set.py` wrote `games_pilot/`, `pilot_manifest.csv` and

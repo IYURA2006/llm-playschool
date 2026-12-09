@@ -107,7 +107,7 @@ done
 CORPUS=$(sed -n 's/^GAMES_DIR=\(.*\)$/\1/p' .env | tail -1)
 case "$CORPUS" in
     games_study) say "corpus: games_study — the MAIN STUDY (416 transcripts, 3 annotators each)" ;;
-    games_pilot) say "corpus: games_pilot — the PILOT (15 transcripts, 2 annotators each)"
+    games_pilot) say "corpus: games_pilot — the PILOT (18 transcripts, 2 annotators each)"
                  say "        set GAMES_DIR=games_study and re-run this before the study starts" ;;
     *) die "GAMES_DIR must be games_study (the study) or games_pilot (the pilot) \
 in $APP_DIR/.env — found '${CORPUS:-<unset>}'." ;;

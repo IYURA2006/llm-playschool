@@ -202,6 +202,9 @@ div:focus {
     padding: 8px 12px; border-radius: 6px;
     font-size: 13px; margin: 8px 0;
 }
+/* The word sits in a <strong>, and Gradio's ".prose *" rule gives every child
+   the theme's near-white body colour: invisible on this pale background. */
+.correct-msg strong { color: #065f46 !important; }
 .game-end-msg { text-align: center; color: #4b5563 !important; font-size: 13px; padding: 10px 0; }
 .game-win-msg {
     text-align: center;

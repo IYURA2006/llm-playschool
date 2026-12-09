@@ -12,12 +12,15 @@ own transcripts on it.
 
 Three games, one sitting each by default, sized like the main study's sittings:
 
-    referencegame   8 transcripts
-    dond            4
-    codenames       3
+    guesswhat       8 transcripts
+    imagegame       4
+    privateshared   6
 
 Each sitting is completed by 2 annotators (study_profile.PILOT.coverage_target),
-so the default pilot is 15 transcripts, 6 sittings, 30 judgements.
+so the default pilot is 18 transcripts, 6 sittings, 36 judgements.
+
+This is the second pilot. The first (2026-11-20) ran referencegame 8, dond 4
+and codenames 3 with seed 20261118; its corpus is in git at 74718f5.
 
 Selection rules, all enforced, none left to luck:
 
@@ -53,14 +56,14 @@ DEST = study_profile.PILOT.games_dir
 MANIFEST = study_profile.PILOT.manifest
 BATCHES = study_profile.PILOT.batches
 STUDY_MANIFEST = study_profile.MAIN.manifest
-DEFAULT_SEED = 20261118
+DEFAULT_SEED = 20261208
 
 # game -> (batch id stem, transcripts per sitting). Sizes follow the stopwatch
 # timings behind batch_plan.json: about 20 minutes of work each.
 PLAN = {
-    "referencegame": ("REF", 8),
-    "dond": ("DOND", 4),
-    "codenames": ("CODE", 3),
+    "guesswhat": ("GW", 8),
+    "imagegame": ("IMG", 4),
+    "privateshared": ("PS", 6),
 }
 MODEL_IDS = sorted(bss.MODELS.values())
 _FOLDER_OF = {short: folder for folder, short in bss.MODELS.items()}

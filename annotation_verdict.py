@@ -9,9 +9,10 @@ from annotation import (DEFAULT_GAME, load_game, game_slug, slug_to_path,
                         plain_label, question_spec, question_spec_hash,
                         whole_game_questions, whole_game_only)
 
-# The completion code belongs to ONE Prolific study. This is the pilot's; the
-# main study gets its own from Prolific and readiness.py blocks until it is set.
-PROLIFIC_COMPLETION_URL = "https://app.prolific.com/submissions/complete?cc=C7X7C3UY"
+# The completion code belongs to ONE Prolific study. This is the second pilot's
+# (the first pilot's was C7X7C3UY); the main study gets its own from Prolific
+# and readiness.py blocks until it is set.
+PROLIFIC_COMPLETION_URL = "https://app.prolific.com/submissions/complete?cc=C4R9C112"
 
 COHERENCE = [
     ("1", "No plan",   "Each move seems disconnected from the last — no consistent logic across turns."),
