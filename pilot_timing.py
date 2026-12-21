@@ -49,13 +49,15 @@ import os
 import statistics
 import sys
 
+import study_profile
+
 BASE = os.environ.get("PILOT_BASE_URL", "https://breezy.inf.ed.ac.uk")
 RATE = 13.45          # GBP per hour, from the study assumptions
 FEE = 0.333           # Prolific platform fee
 VAT = 0.20            # UK VAT, charged on the fee only
 ONBOARD_MIN = 5       # one-off per participant
 COVERAGE = 3          # annotators per transcript
-MAX_BATCHES = 5       # sittings one participant may complete
+MAX_BATCHES = study_profile.MAIN.max_batches   # sittings one participant may complete
 
 
 def _modelled():

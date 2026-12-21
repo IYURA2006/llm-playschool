@@ -151,9 +151,12 @@ ONBOARDING_MIN = 5          # row 13 — one-off setup time per person, not per 
 # The advertised length of a sitting, and now the real one: batch_plan.json is
 # sized so every batch lands between 17 and 24 minutes of measured work.
 SESSION_LENGTH_MIN = 20
-# Was 3, from the spreadsheet. assignment.MAX_BATCHES is 5, and that is what
-# actually limits a participant, so the headcount here was 60% too high.
-SESSIONS_PER_ANNOTATOR = 5  # = assignment.MAX_BATCHES
+# Must equal assignment.MAX_BATCHES, which is what actually limits a
+# participant. It has drifted twice now: first at 3 from the spreadsheet while
+# the code enforced 5, then left at 5 when the cap was raised to 8. Each time
+# the headcount came out too high, because fewer sessions per person means more
+# people and more one-off onboarding minutes. Mirrored as Assumptions!B15.
+SESSIONS_PER_ANNOTATOR = 8  # = assignment.MAX_BATCHES
 
 
 # ============================================================

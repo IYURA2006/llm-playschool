@@ -30,8 +30,11 @@ os.environ.setdefault("PGCONNECT_TIMEOUT", "5")
 
 import argparse
 import re
+import socket
 import subprocess
 import sys
+import urllib.error
+import urllib.request
 
 # --pilot has to act before study_profile is imported, because that module
 # reads GAMES_DIR once, at import. It only fills in a default: if .env already
@@ -304,7 +307,16 @@ def check_database():
 
     try:
         cur = conn.cursor()
-        record(g, "reachable", OK)
+        # Name the database. On a laptop DB_HOST=localhost is a local copy, and
+        # a clean pass there says nothing about the one the study writes to.
+        host, name = os.environ.get("DB_HOST", ""), os.environ.get("DB_NAME", "")
+        here = socket.gethostname()
+        elsewhere = (host in ("localhost", "127.0.0.1", "::1")
+                     and not here.startswith("breezy"))
+        record(g, "reachable", WARN if elsewhere else OK,
+               f"{name} on {host}" + (
+                   f" - this is {here}'s own database, not the study's. Run "
+                   f"this on the VM" if elsewhere else ""))
 
         import db as dbmod
         need = {"annotations", "turn_ratings", "consents",
@@ -392,8 +404,21 @@ def check_database():
 
 # ------------------------------------------------------------------- deploy
 
+PUBLIC_URL = "https://breezy.inf.ed.ac.uk/"
+
+
 def check_deploy():
     g = "deploy"
+    # The site was once down for days after a reboot while every check passed.
+    try:
+        with urllib.request.urlopen(PUBLIC_URL, timeout=15) as resp:
+            record(g, "the public site answers", OK, f"HTTP {resp.status}")
+    except urllib.error.HTTPError as exc:
+        record(g, "the public site answers", BLOCKER,
+               f"HTTP {exc.code} from {PUBLIC_URL} - participants cannot get in")
+    except Exception as exc:
+        record(g, "the public site answers", SKIP, f"{type(exc).__name__}: {exc}")
+
     rc, out = _run(["git", "rev-list", "--left-right", "--count",
                     "origin/main...HEAD"])
     if rc != 0:

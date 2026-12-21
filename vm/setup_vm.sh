@@ -199,8 +199,12 @@ if command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/d
         # systemd-run --user needs XDG_RUNTIME_DIR to find the user manager's
         # bus, and cron runs without it. Without this line the @reboot entry
         # fails with "Failed to connect to bus", only when it is needed.
+        # cron can also start before the user manager does: on 2026-12-16 it was
+        # a second ahead, the one attempt failed unseen, and the site stayed
+        # down for days. So wait for the manager, and log any failure.
+        BOOT_WAIT='for i in $(seq 90); do systemctl --user show-environment >/dev/null 2>&1 && break; sleep 2; done'
         { crontab -l 2>/dev/null | grep -vF 'unit=annotation' || true;
-          echo "@reboot XDG_RUNTIME_DIR=/run/user/$(id -u) $SVC_RUN"; } | crontab -
+          echo "@reboot export XDG_RUNTIME_DIR=/run/user/$(id -u); $BOOT_WAIT; $SVC_RUN >> $LOG_FILE 2>&1"; } | crontab -
         say "transient service started; an @reboot cron entry re-creates it after a reboot"
     else
         mkdir -p "$HOME/.config/systemd/user"

@@ -76,7 +76,7 @@ To install the newest version of the code and restart everything:
 
 ```bash
 cd /disk/data/s2634187/llm-playschool
-bash vm/setup_vm.sh
+APP_DIR=/disk/data/s2634187/llm-playschool bash vm/setup_vm.sh
 ```
 
 This one command downloads the latest code, checks the settings file, installs
@@ -196,7 +196,7 @@ university storage — from time to time.
 | --- | --- |
 | Website shows **503** | The app is not running. `systemctl --user status annotation`, then restart it. |
 | `Missing required DB config` | `.env` is missing or incomplete. It needs `DB_HOST`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`. |
-| `Refusing to start — the study inventory does not check out` | `.env` is missing the line `GAMES_DIR=games_study`. Without it the app reads the old pilot transcripts instead of the study ones. |
+| `Refusing to start — the study inventory does not check out` | The transcripts on disk do not match the batch file. Check that `.env` says `GAMES_DIR=games_study`, then re-run `setup_vm.sh` (section 3) to restore the files. |
 | `Postgres schema is missing table(s)` | Do section 5. |
 | `permission denied for table ...` | Section 5 was done, but the second file (`postgres_grants.sql`) was not. Run it. |
 | `address already in use` | The service is already running. Use `restart`, do not start the app by hand. |
