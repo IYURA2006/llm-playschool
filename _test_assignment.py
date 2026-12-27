@@ -1153,6 +1153,54 @@ def test_prolific_check_is_off_without_a_token():
               at_page_load("fakepid_new") == FREE and asked == [])
 
 
+def test_link_check_refuses_edited_submission_ids():
+    # 2026-12-25: editing SESSION_ID in the link bought a new sitting on one
+    # paid submission. Prolific is faked here; nothing is sent.
+    SUBS = {"a" * 24: {"participant": "pid_a", "study_id": "S", "status": "ACTIVE"},
+            "b" * 24: {"participant": "pid_a", "study_id": "S", "status": "APPROVED"},
+            "c" * 24: {"participant": "pid_a", "study_id": "OTHER", "status": "ACTIVE"}}
+    asked = []
+
+    def fake_get(path):
+        sid = path.strip("/").split("/")[-1]
+        asked.append(sid)
+        return (200, SUBS[sid]) if sid in SUBS else (404, None)
+
+    real = prolific_sync.enabled, prolific_sync._get, os.environ.get("PROLIFIC_STUDY_ID")
+    prolific_sync.enabled, prolific_sync._get = (lambda: True), fake_get
+    os.environ["PROLIFIC_STUDY_ID"] = "S"
+    prolific_sync._cache.clear()
+    ok = lambda pid, sid, na=False: prolific_sync.check_link(pid, sid, need_active=na)[0]
+    try:
+        check("a real, active submission of one's own may start a sitting", ok("pid_a", "a" * 24, True))
+        check("an id Prolific does not have is refused", not ok("pid_a", "d" * 24))
+        check("an id that cannot be a Prolific id is refused without asking",
+              not ok("pid_a", "e10b8g" + "0" * 18) and "e10b8g" + "0" * 18 not in asked)
+        check("someone else's submission is refused", not ok("pid_b", "a" * 24))
+        check("another study's submission is refused", not ok("pid_a", "c" * 24))
+        check("a missing SESSION_ID is refused", not ok("pid_a", ""))
+        check("an approved submission reopens its finished sitting", ok("pid_a", "b" * 24))
+        check("but cannot start a new one", not ok("pid_a", "b" * 24, True))
+        n = len(asked)
+        ok("pid_a", "a" * 24)
+        check("a repeat within a minute is answered from the cache", len(asked) == n)
+
+        def down(path):
+            raise OSError("network down")
+        prolific_sync._get = down
+        prolific_sync._cache.clear()
+        check("if Prolific cannot be reached the link is let through", ok("pid_a", "f" * 24, True))
+    finally:
+        prolific_sync.enabled, prolific_sync._get = real[0], real[1]
+        if real[2] is None:
+            os.environ.pop("PROLIFIC_STUDY_ID", None)
+        else:
+            os.environ["PROLIFIC_STUDY_ID"] = real[2]
+        prolific_sync._cache.clear()
+    check("with no token every link passes, as before", prolific_sync.check_link("x", "")[0])
+
+
+run("link check refuses edited submission ids", test_link_check_refuses_edited_submission_ids)
 run("page load reserves nothing", test_page_load_reserves_nothing)
 run("untouched claim frees after the short lease", test_untouched_claim_frees_after_the_short_lease)
 run("saved work keeps the long lease", test_claim_with_saved_work_keeps_the_long_lease)

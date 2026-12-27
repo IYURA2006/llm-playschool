@@ -6,6 +6,7 @@ import gradio as gr
 import assignment
 import consent
 import db
+import prolific_sync
 import annotation
 from annotation import GENERIC_Q1, GENERIC_Q2, GENERIC_Q3
 from annotation_verdict import (COHERENCE, OVERALL_RATINGS,
@@ -131,6 +132,12 @@ def _start(err, playlist, block, annotator, link=None):
     # ever held by someone who got as far as pressing Start.
     reserved = False
     if not playlist and (link or {}).get("pid"):
+        # Only a submission Prolific still counts as in progress may claim a
+        # new sitting - not one already returned, timed out or submitted.
+        link_ok, link_msg = prolific_sync.check_link(
+            link["pid"], link.get("submission"), need_active=True)
+        if not link_ok:
+            return stay(link_msg)
         playlist, msg = assignment.build_playlist_for(
             link["pid"], submission_id=link.get("submission") or None)
         if msg or not playlist:

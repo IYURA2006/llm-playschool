@@ -10,6 +10,7 @@ import training
 import annotation
 import annotation_verdict
 import assignment
+import prolific_sync
 
 css = """
 .info-box {
@@ -1620,6 +1621,11 @@ def _capture_session_params(request: gr.Request):
         )
         if len(submission_id) > 100:
             return _session_error("Malformed participant link.")
+        # The submission must be real and this participant's (no-op without
+        # PROLIFIC_API_TOKEN). An edited SESSION_ID used to buy a new sitting.
+        link_ok, link_msg = prolific_sync.check_link(prolific_pid, submission_id)
+        if not link_ok:
+            return _session_error(link_msg)
         # reserve=False: an existing sitting comes back, but nothing new is
         # claimed until Start is pressed (welcome._start). Reserving here let
         # someone who opened the link and left hold a place.

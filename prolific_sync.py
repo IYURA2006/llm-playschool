@@ -29,6 +29,7 @@ imports this).
 
 import json
 import os
+import re
 import threading
 import time
 import urllib.error
@@ -94,6 +95,90 @@ def fetch_status(submission_id):
         print(f"prolific_sync: HTTP {code} for a submission lookup", flush=True)
         return None
     return _normalise(body.get("status")) or None
+
+
+# ------------------------------------------------------------------ link check
+#
+# The app used to trust whatever SESSION_ID the link carried. On 2026-12-25
+# participants found that editing it gave them a fresh sitting on the same paid
+# submission: one person did 8 sittings on one submission, five of them under
+# ids that Prolific could never have issued. check_link() asks Prolific whether
+# the submission is real, belongs to this participant and is in this study.
+
+_SUBMISSION_ID = re.compile(r"[0-9a-f]{24}")
+LINK_INVALID = (
+    "This link does not match a Prolific submission. Please open the study "
+    "again from your Prolific dashboard rather than from a saved or edited link."
+)
+LINK_NOT_ACTIVE = (
+    "This Prolific submission is no longer active, so a new set of games cannot "
+    "be started on it. If you want to take part again, please start a new "
+    "submission from your Prolific dashboard."
+)
+_CACHE_SECONDS = 60
+_cache = {}                      # submission id -> (monotonic time, info)
+_cache_lock = threading.Lock()
+
+
+def _lookup(submission_id):
+    """{"participant", "study_id", "status"} for a submission; UNKNOWN when
+    Prolific has no such submission; None when it could not be asked."""
+    now = time.monotonic()
+    with _cache_lock:
+        hit = _cache.get(submission_id)
+        if hit and now - hit[0] < _CACHE_SECONDS:
+            return hit[1]
+    try:
+        code, body = _get(f"/submissions/{submission_id}/")
+    except Exception as exc:
+        print(f"prolific_sync: link check could not reach Prolific: {exc!r}", flush=True)
+        return None
+    if code == 404:
+        info = UNKNOWN
+    elif code == 200 and isinstance(body, dict):
+        info = {"participant": body.get("participant") or body.get("participant_id"),
+                "study_id": body.get("study_id"),
+                "status": _normalise(body.get("status"))}
+    else:
+        print(f"prolific_sync: HTTP {code} for a link check", flush=True)
+        return None
+    with _cache_lock:
+        _cache[submission_id] = (now, info)
+    return info
+
+
+def check_link(participant_id, submission_id, need_active=False):
+    """(ok, message). A no-op without PROLIFIC_API_TOKEN, as before.
+
+    need_active is for the moment a NEW sitting is about to be reserved: only a
+    submission Prolific still counts as in progress may claim one. Reopening a
+    finished or part-done sitting goes through without it, so nobody loses the
+    way back to their completion link.
+
+    If Prolific cannot be reached the link is let through (and logged): an
+    outage on their side must not lock every participant out."""
+    if not enabled():
+        return True, ""
+    submission_id = (submission_id or "").strip()
+    if not submission_id or not _SUBMISSION_ID.fullmatch(submission_id):
+        return False, LINK_INVALID
+    info = _lookup(submission_id)
+    if info is None:
+        return True, ""
+    if info == UNKNOWN or info.get("participant") != participant_id:
+        print(f"prolific_sync: refused link {submission_id} for {participant_id!r} "
+              f"({'unknown to Prolific' if info == UNKNOWN else 'belongs to someone else'})",
+              flush=True)
+        return False, LINK_INVALID
+    study = os.environ.get("PROLIFIC_STUDY_ID", "").strip()
+    if study and info.get("study_id") != study:
+        print(f"prolific_sync: refused link {submission_id} - another study", flush=True)
+        return False, LINK_INVALID
+    if need_active and info.get("status") != "ACTIVE":
+        print(f"prolific_sync: no new sitting on {submission_id} - it is "
+              f"{info.get('status')} on Prolific", flush=True)
+        return False, LINK_NOT_ACTIVE
+    return True, ""
 
 
 def should_release(status, untouched):
